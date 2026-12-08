@@ -6,16 +6,17 @@ the sliding-window tile scan over an uploaded image.
 
 import os
 import io
+import math
 import numpy as np
 from PIL import Image
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-TILE_SIZE   = 64        # pixels fed to the CNN
+TILE_SIZE   = 128       # pixels fed to the CNN
 STRIDE_FRAC = 0.5       # stride = TILE_SIZE * STRIDE_FRAC
 CONF_THRESH = 0.55      # minimum confidence to keep a hit
-MERGE_DIST  = 40        # pixels — merge hits closer than this
+MERGE_DIST  = 80        # pixels — merge hits closer than this
 
 CLASS_NAMES = ["3-way", "4-way", "no-intersection"]
 
@@ -166,7 +167,7 @@ def scan_image(pil_image: Image.Image, scale_m_per_px: float = 1.0):
     for y in ys:
         for x in xs:
             tile = img.crop((x, y, x + TILE_SIZE, y + TILE_SIZE))
-            arr  = np.array(tile.resize((TILE_SIZE, TILE_SIZE)), dtype=np.float32) / 255.0
+            arr  = np.array(tile.resize((TILE_SIZE, TILE_SIZE)), dtype=np.float32)
             batch_tiles.append(arr)
             batch_coords.append((x + TILE_SIZE // 2, y + TILE_SIZE // 2))
 
@@ -184,21 +185,29 @@ def scan_image(pil_image: Image.Image, scale_m_per_px: float = 1.0):
 
 
 def _merge_hits(hits: list[dict]) -> list[dict]:
-    """Non-maximum suppression: keep the highest-confidence hit within MERGE_DIST."""
+    """Cluster nearby hits and report each cluster's centroid."""
     if not hits:
         return []
 
     hits = sorted(hits, key=lambda h: -h["confidence"])
-    kept = []
+    clusters: list[list[dict]] = []
 
     for h in hits:
-        too_close = False
-        for k in kept:
-            dist = ((h["x"] - k["x"]) ** 2 + (h["y"] - k["y"]) ** 2) ** 0.5
-            if dist < MERGE_DIST:
-                too_close = True
+        for c in clusters:
+            if math.hypot(h["x"] - c[0]["x"], h["y"] - c[0]["y"]) < MERGE_DIST:
+                c.append(h)
                 break
-        if not too_close:
-            kept.append(h)
+        else:
+            clusters.append([h])
 
-    return kept
+    merged = []
+    for c in clusters:
+        best = c[0]  # highest-confidence member
+        merged.append({
+            "x": round(sum(h["x"] for h in c) / len(c), 1),
+            "y": round(sum(h["y"] for h in c) / len(c), 1),
+            "label": best["label"],
+            "confidence": best["confidence"],
+        })
+
+    return merged
